@@ -65,9 +65,9 @@ jobs:
           cd /tmp/restaurantebar
           npm ci
           npm run build
-          lftp -c "set sftp:auto-confirm yes; open sftp://${{ secrets.SFTP_USER }}:${{ secrets.SFTP_PASS }}@${{ secrets.SFTP_HOST }}; mirror -R -v --parallel=10 /tmp/restaurantebar/dist/ ${{ secrets.SFTP_REMOTE_PATH }}/restaurantebar/"
-          lftp -c "set sftp:auto-confirm yes; open sftp://${{ secrets.SFTP_USER }}:${{ secrets.SFTP_PASS }}@${{ secrets.SFTP_HOST }}; mirror -R -v --parallel=10 /tmp/restaurantebar/dist/ ${{ secrets.SFTP_REMOTE_PATH }}/../restaurantebar/" || true
-          echo "✅ RestauranteBar desplegado correctamente."
+          lftp -c "set sftp:auto-confirm yes; open sftp://${{ secrets.SFTP_USER }}:${{ secrets.SFTP_PASS }}@${{ secrets.SFTP_HOST }}; rm -r -f \"${{ secrets.SFTP_REMOTE_PATH }}/restaurantebar\"; bye" || true
+          lftp -c "set sftp:auto-confirm yes; open sftp://${{ secrets.SFTP_USER }}:${{ secrets.SFTP_PASS }}@${{ secrets.SFTP_HOST }}; mkdir -p -f \"${{ secrets.SFTP_REMOTE_PATH }}/../restaurantebar\"; mirror -R -v --parallel=10 /tmp/restaurantebar/dist/ \"${{ secrets.SFTP_REMOTE_PATH }}/../restaurantebar/\"; bye"
+          echo "✅ RestauranteBar desplegado únicamente en /restaurantebar/."
 
       - name: 🐬 Migraciones
         run: |
