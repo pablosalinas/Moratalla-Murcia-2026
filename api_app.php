@@ -12,8 +12,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'OPTIONS') {
 }
 
 require_once 'config.php';
+require_once 'inc/sync_helper.php';
 
 $pdo = getDB();
+ensureNewsSyncSchema($pdo);
 
 // Autenticación básica (HTTP Basic Auth) con Fallback para servidores CGI/FastCGI
 $username = $_SERVER['PHP_AUTH_USER'] ?? '';
@@ -65,9 +67,14 @@ switch ($action) {
 
     case 'news':
         if ($_SERVER['REQUEST_METHOD'] === 'GET') {
-            // Obtener noticias (incluyendo image_author)
-            $stmt = $pdo->query("SELECT id, title, image_path, image_author, event_date, start_date, end_date, is_active_home, is_active_category FROM news_events ORDER BY id DESC LIMIT 100");
+            // Obtener noticias (incluyendo image_author y estado de vinculación)
+            $stmt = $pdo->query("SELECT id, title, image_path, image_author, event_date, start_date, end_date, is_active_home, is_active_category, sync_uuid, linked_site, linked_news_id FROM news_events ORDER BY id DESC LIMIT 100");
             $news = $stmt->fetchAll(PDO::FETCH_ASSOC);
+            foreach ($news as &$item) {
+                $item['is_linked'] = !empty($item['sync_uuid']) && !empty($item['linked_site']);
+                $item['linked_site_label'] = $item['is_linked'] ? 'bandamusicamoratalla.com' : null;
+            }
+            unset($item);
             echo json_encode(['success' => true, 'news' => $news]);
         }
         break;
@@ -111,7 +118,13 @@ switch ($action) {
                     $stmt = $pdo->prepare("UPDATE news_events SET image_path = ?, image_author = ? WHERE id = ?");
                     $stmt->execute([$dbPath, $author, $news_id]);
 
-                    echo json_encode(['success' => true, 'image_path' => $dbPath, 'image_author' => $author]);
+                    $syncedRemote = false;
+                    if (!empty($_POST['sync_to_linked']) && $_POST['sync_to_linked'] == '1') {
+                        $syncRes = syncMainImageToBanda($pdo, (int)$news_id, __DIR__);
+                        $syncedRemote = !empty($syncRes['success']);
+                    }
+
+                    echo json_encode(['success' => true, 'image_path' => $dbPath, 'image_author' => $author, 'synced_to_linked' => $syncedRemote]);
                     exit;
                 } else {
                     http_response_code(500);
@@ -124,12 +137,18 @@ switch ($action) {
                 if ($image_path) {
                     $stmt = $pdo->prepare("UPDATE news_events SET image_path = ?, image_author = ? WHERE id = ?");
                     $stmt->execute([$image_path, $author, $news_id]);
-                    echo json_encode(['success' => true, 'image_path' => $image_path, 'image_author' => $author]);
+                    $syncedRemote = false;
+                    if (!empty($_POST['sync_to_linked']) && $_POST['sync_to_linked'] == '1') {
+                        $syncRes = syncMainImageToBanda($pdo, (int)$news_id, __DIR__);
+                        $syncedRemote = !empty($syncRes['success']);
+                    }
+                    echo json_encode(['success' => true, 'image_path' => $image_path, 'image_author' => $author, 'synced_to_linked' => $syncedRemote]);
                     exit;
                 } elseif (isset($_POST['author'])) {
                     // Solo actualizar el autor de la imagen principal
                     $stmt = $pdo->prepare("UPDATE news_events SET image_author = ? WHERE id = ?");
                     $stmt->execute([$author, $news_id]);
+                    syncMainImageToBanda($pdo, (int)$news_id, __DIR__);
                     echo json_encode(['success' => true, 'image_author' => $author]);
                     exit;
                 } else {
@@ -152,6 +171,12 @@ switch ($action) {
             if ($news_id) {
                 $stmt = $pdo->prepare("UPDATE news_events SET is_active_home = ?, is_active_category = ? WHERE id = ?");
                 $stmt->execute([$is_active, $is_active, $news_id]);
+                $stmtChk = $pdo->prepare("SELECT sync_uuid, linked_site FROM news_events WHERE id = ?");
+                $stmtChk->execute([$news_id]);
+                $lnk = $stmtChk->fetch(PDO::FETCH_ASSOC);
+                if (!empty($lnk['sync_uuid']) && !empty($lnk['linked_site'])) {
+                    syncNewsToBanda($pdo, (int)$news_id, __DIR__);
+                }
                 echo json_encode(['success' => true]);
             } else {
                 http_response_code(400);
@@ -209,11 +234,18 @@ switch ($action) {
 
             if ($success) {
                 $dbPath = 'uploads/news/' . $filename;
-                $stmtImg = $pdo->prepare("INSERT INTO news_images (news_id, image_path, sort_order, is_video, author, caption) VALUES (?, ?, ?, ?, ?, ?)");
-                $stmtImg->execute([$news_id, $dbPath, 0, $isVid, $author ?: null, $caption ?: null]);
-                $newId = $pdo->lastInsertId();
+                $mediaUuid = generateSyncUuid();
+                $stmtImg = $pdo->prepare("INSERT INTO news_images (news_id, image_path, sort_order, is_video, author, caption, sync_media_uuid) VALUES (?, ?, ?, ?, ?, ?, ?)");
+                $stmtImg->execute([$news_id, $dbPath, 0, $isVid, $author ?: null, $caption ?: null, $mediaUuid]);
+                $newId = (int)$pdo->lastInsertId();
+
+                $syncedRemote = false;
+                if (!empty($_POST['sync_to_linked']) && $_POST['sync_to_linked'] == '1') {
+                    $syncRes = syncMediaToBanda($pdo, $newId, false, __DIR__);
+                    $syncedRemote = !empty($syncRes['success']);
+                }
                 
-                echo json_encode(['success' => true, 'media' => [
+                echo json_encode(['success' => true, 'synced_to_linked' => $syncedRemote, 'media' => [
                     'id' => $newId,
                     'image_path' => $dbPath,
                     'is_video' => $isVid,
@@ -244,6 +276,7 @@ switch ($action) {
                     $stmt = $pdo->prepare("UPDATE news_images SET caption = ? WHERE id = ?");
                     $stmt->execute([$caption ?? '', $media_id]);
                 }
+                syncMediaToBanda($pdo, (int)$media_id, false, __DIR__);
                 echo json_encode(['success' => true]);
             } else {
                 http_response_code(400);
@@ -254,12 +287,17 @@ switch ($action) {
             // Borrar un medio
             $media_id = $_GET['id'] ?? 0;
             if ($media_id) {
-                $stmt = $pdo->prepare("SELECT image_path FROM news_images WHERE id = ?");
+                $stmt = $pdo->prepare("SELECT ni.image_path, ni.sync_media_uuid, ne.sync_uuid, ne.linked_site FROM news_images ni JOIN news_events ne ON ne.id = ni.news_id WHERE ni.id = ?");
                 $stmt->execute([$media_id]);
-                $path = $stmt->fetchColumn();
+                $row = $stmt->fetch(PDO::FETCH_ASSOC);
                 
-                if (!empty($path) && is_file($path)) {
-                    @unlink($path);
+                if ($row) {
+                    if (!empty($row['image_path']) && is_file($row['image_path'])) {
+                        @unlink($row['image_path']);
+                    }
+                    if (!empty($row['sync_uuid']) && !empty($row['linked_site']) && !empty($row['sync_media_uuid'])) {
+                        syncDeleteMediaToBanda($row['sync_uuid'], $row['sync_media_uuid']);
+                    }
                 }
                 
                 $stmt = $pdo->prepare("DELETE FROM news_images WHERE id = ?");

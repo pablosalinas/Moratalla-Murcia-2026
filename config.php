@@ -61,6 +61,8 @@ if ($environment === 'production') {
 }
 
 define('MIGRATE_SECRET', env('MIGRATE_SECRET', 'local-dev'));
+define('SYNC_SECRET', env('SYNC_SECRET', 'moratalla_banda_sync_2026_secret_key'));
+define('BANDA_SYNC_URL', env('BANDA_SYNC_URL', $environment === 'production' ? 'https://bandamusicamoratalla.com' : 'http://127.0.0.1/bandamusicamoratalla/public'));
 
 /**
  * Retorna la conexión PDO única

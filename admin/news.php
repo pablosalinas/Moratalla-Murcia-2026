@@ -7,9 +7,11 @@ require_once 'inc/layout.php';
 require_once 'inc/image_helper.php';
 require_once 'inc/icon_helper.php';
 require_once 'inc/ai_news_helper.php';
+require_once '../inc/sync_helper.php';
 
 $pdo = getDB();
 ensureAiNewsTrackingSchema($pdo);
+ensureNewsSyncSchema($pdo);
 $action = $_GET['action'] ?? 'list';
 $msg = "";
 $error = "";
@@ -77,15 +79,23 @@ if (isset($_POST['ajax_upload']) && isset($_POST['news_id'])) {
                 
                 if ($success) {
                     $dbPath = 'uploads/news/' . $filename;
-                    $stmtImg = $pdo->prepare("INSERT INTO news_images (news_id, image_path, sort_order, is_video) VALUES (?, ?, ?, ?)");
-                    $stmtImg->execute([$news_id, $dbPath, 0, $isVid]);
-                    $newId = $pdo->lastInsertId();
+                    $mediaUuid = generateSyncUuid();
+                    $stmtImg = $pdo->prepare("INSERT INTO news_images (news_id, image_path, sort_order, is_video, sync_media_uuid) VALUES (?, ?, ?, ?, ?)");
+                    $stmtImg->execute([$news_id, $dbPath, 0, $isVid, $mediaUuid]);
+                    $newId = (int)$pdo->lastInsertId();
+
+                    $syncedRemote = false;
+                    if (!empty($_POST['share_with_linked']) && $_POST['share_with_linked'] === '1') {
+                        $syncRes = syncMediaToBanda($pdo, $newId, false);
+                        $syncedRemote = !empty($syncRes['success']);
+                    }
                     
                     $response['files'][] = [
                         'id' => $newId,
                         'path' => $dbPath,
                         'is_pdf' => ($fileExt === 'pdf'),
-                        'is_video' => $isVid
+                        'is_video' => $isVid,
+                        'synced_remote' => $syncedRemote
                     ];
                 }
             }
@@ -307,18 +317,41 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $pubDateFormatted = !empty($event_date) ? formatDateToSpanish($event_date) : null;
             markNewsAsProcessed($pdo, $source_url ?: $title, $ai_original_title ?: $title, $ai_source_name ?: 'Prensa', 'published', $news_id, null, null, $pubDateFormatted, $event_date);
 
+            // Sincronización bidireccional con bandamusicamoratalla.com
+            $stmtLinkCheck = $pdo->prepare("SELECT sync_uuid, linked_site FROM news_events WHERE id = ?");
+            $stmtLinkCheck->execute([$news_id]);
+            $linkInfo = $stmtLinkCheck->fetch(PDO::FETCH_ASSOC);
+            $isAlreadyLinked = !empty($linkInfo['sync_uuid']) && !empty($linkInfo['linked_site']);
+            $shouldSyncNews = $isAlreadyLinked || !empty($_POST['share_with_banda']);
+            $shouldShareMedia = $shouldSyncNews && (!isset($_POST['share_media_with_banda']) || $_POST['share_media_with_banda'] == '1');
+
+            if ($shouldSyncNews) {
+                $syncRes = syncNewsToBanda($pdo, (int)$news_id);
+                if (!empty($syncRes['success'])) {
+                    $msg .= " Sincronizada con bandamusicamoratalla.com.";
+                    if ($shouldShareMedia && !empty($image_path)) {
+                        syncMainImageToBanda($pdo, (int)$news_id);
+                    }
+                } else {
+                    $error .= " (Aviso de sincronización con Banda: " . ($syncRes['error'] ?? 'Error desconocido') . ")";
+                }
+            }
+
             // Procesar imágenes preseleccionadas para la galería desde las Opciones A, B o C
             if (!empty($_POST['preselected_gallery_paths']) && is_array($_POST['preselected_gallery_paths'])) {
                 $prePaths = $_POST['preselected_gallery_paths'];
                 $preCaps = $_POST['preselected_gallery_captions'] ?? [];
                 $preAuths = $_POST['preselected_gallery_authors'] ?? [];
-                $stmtPreImg = $pdo->prepare("INSERT INTO news_images (news_id, image_path, caption, author, sort_order, is_video) VALUES (?, ?, ?, ?, ?, 0)");
+                $stmtPreImg = $pdo->prepare("INSERT INTO news_images (news_id, image_path, caption, author, sort_order, is_video, sync_media_uuid) VALUES (?, ?, ?, ?, ?, 0, ?)");
                 foreach ($prePaths as $idx => $pPath) {
                     $pPath = trim($pPath);
                     if ($pPath !== '' && strpos($pPath, 'uploads/') === 0 && is_file('../' . $pPath)) {
                         $pCap = isset($preCaps[$idx]) ? trim($preCaps[$idx]) : null;
                         $pAuth = isset($preAuths[$idx]) ? trim($preAuths[$idx]) : null;
-                        $stmtPreImg->execute([$news_id, $pPath, $pCap, $pAuth, $idx]);
+                        $stmtPreImg->execute([$news_id, $pPath, $pCap, $pAuth, $idx, generateSyncUuid()]);
+                        if ($shouldShareMedia) {
+                            syncMediaToBanda($pdo, (int)$pdo->lastInsertId(), false);
+                        }
                     }
                 }
             }
@@ -349,8 +382,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         if ($success) {
                             $dbPath = 'uploads/news/' . $filename;
                             
-                            $stmtImg = $pdo->prepare("INSERT INTO news_images (news_id, image_path, sort_order, is_video) VALUES (?, ?, ?, ?)");
-                            $stmtImg->execute([$news_id, $dbPath, 0, $isVid]);
+                            $stmtImg = $pdo->prepare("INSERT INTO news_images (news_id, image_path, sort_order, is_video, sync_media_uuid) VALUES (?, ?, ?, ?, ?)");
+                            $stmtImg->execute([$news_id, $dbPath, 0, $isVid, generateSyncUuid()]);
+                            if ($shouldShareMedia) {
+                                syncMediaToBanda($pdo, (int)$pdo->lastInsertId(), false);
+                            }
                         }
                     }
                 }
@@ -358,11 +394,16 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             // Borrar imágenes de galería seleccionadas
             if (isset($_POST['delete_gallery']) && is_array($_POST['delete_gallery'])) {
                 foreach ($_POST['delete_gallery'] as $delImgId) {
-                    $stmtDel = $pdo->prepare("SELECT image_path FROM news_images WHERE id = ?");
+                    $stmtDel = $pdo->prepare("SELECT ni.image_path, ni.sync_media_uuid, ne.sync_uuid, ne.linked_site FROM news_images ni JOIN news_events ne ON ne.id = ni.news_id WHERE ni.id = ?");
                     $stmtDel->execute([(int)$delImgId]);
-                    $pathDel = $stmtDel->fetchColumn();
-                    if (!empty($pathDel) && is_file('../' . $pathDel)) {
-                        @unlink('../' . $pathDel);
+                    $delRow = $stmtDel->fetch(PDO::FETCH_ASSOC);
+                    if ($delRow) {
+                        if (!empty($delRow['image_path']) && is_file('../' . $delRow['image_path'])) {
+                            @unlink('../' . $delRow['image_path']);
+                        }
+                        if (!empty($delRow['sync_uuid']) && !empty($delRow['linked_site']) && !empty($delRow['sync_media_uuid'])) {
+                            syncDeleteMediaToBanda($delRow['sync_uuid'], $delRow['sync_media_uuid']);
+                        }
                     }
                     $stmtDelDo = $pdo->prepare("DELETE FROM news_images WHERE id = ?");
                     $stmtDelDo->execute([(int)$delImgId]);
@@ -378,6 +419,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                         $authorVal = isset($_POST['authors'][$imgId]) ? trim($_POST['authors'][$imgId]) : null;
                         $stmtOrder = $pdo->prepare("UPDATE news_images SET sort_order = ?, caption = ?, author = ? WHERE id = ?");
                         $stmtOrder->execute([(int)$orderVal, $captionVal, $authorVal, (int)$imgId]);
+                        if ($shouldSyncNews) {
+                            syncMediaToBanda($pdo, (int)$imgId, false);
+                        }
                     }
                 }
             }
@@ -391,13 +435,18 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 if ($action == 'delete_img' && isset($_GET['img_id'])) {
     $img_id = $_GET['img_id'];
     
-    // Obtener ruta de la imagen
-    $stmt = $pdo->prepare("SELECT image_path FROM news_images WHERE id = ?");
+    // Obtener ruta de la imagen y datos de sincronización
+    $stmt = $pdo->prepare("SELECT ni.image_path, ni.sync_media_uuid, ne.sync_uuid, ne.linked_site FROM news_images ni JOIN news_events ne ON ne.id = ni.news_id WHERE ni.id = ?");
     $stmt->execute([$img_id]);
-    $path = $stmt->fetchColumn();
+    $imgRow = $stmt->fetch(PDO::FETCH_ASSOC);
     
-    if (!empty($path) && is_file('../' . $path)) {
-        @unlink('../' . $path);
+    if ($imgRow) {
+        if (!empty($imgRow['image_path']) && is_file('../' . $imgRow['image_path'])) {
+            @unlink('../' . $imgRow['image_path']);
+        }
+        if (!empty($imgRow['sync_uuid']) && !empty($imgRow['linked_site']) && !empty($imgRow['sync_media_uuid'])) {
+            syncDeleteMediaToBanda($imgRow['sync_uuid'], $imgRow['sync_media_uuid']);
+        }
     }
     
     $stmt = $pdo->prepare("DELETE FROM news_images WHERE id = ?");
@@ -418,12 +467,17 @@ if ($action == 'delete_img' && isset($_GET['img_id'])) {
 if ($action == 'delete' && isset($_GET['id'])) {
     $id = $_GET['id'];
     
-    // Obtener la imagen para borrarla físicamente
-    $stmt = $pdo->prepare("SELECT image_path FROM news_events WHERE id = ?");
+    // Obtener la imagen y datos de vinculación antes de borrar
+    $stmt = $pdo->prepare("SELECT image_path, sync_uuid, linked_site FROM news_events WHERE id = ?");
     $stmt->execute([$id]);
-    $image_path = $stmt->fetchColumn();
-    if (!empty($image_path) && is_file('../' . $image_path)) {
-        @unlink('../' . $image_path);
+    $newsDel = $stmt->fetch(PDO::FETCH_ASSOC);
+    if ($newsDel) {
+        if (!empty($newsDel['image_path']) && is_file('../' . $newsDel['image_path'])) {
+            @unlink('../' . $newsDel['image_path']);
+        }
+        if (!empty($newsDel['sync_uuid']) && !empty($newsDel['linked_site'])) {
+            syncDeleteNewsToBanda($newsDel['sync_uuid']);
+        }
     }
     
     // Borrar imágenes de la galería asociadas de la base de datos y disco
@@ -538,6 +592,13 @@ adminHeader("Noticias y Eventos");
                             </td>
                             <td style="padding: 1rem; font-weight: 600; color: var(--primary);">
                                 <?php echo htmlspecialchars($row['title']); ?>
+                                <?php if (!empty($row['sync_uuid']) && !empty($row['linked_site'])): ?>
+                                    <div style="margin-top: 4px;">
+                                        <span style="font-size: 0.72rem; font-weight: 700; color: #0369a1; background: #e0f2fe; border: 1px solid #bae6fd; padding: 2px 8px; border-radius: 10px; display: inline-flex; align-items: center; gap: 4px;">
+                                            <i class="fas fa-link"></i> Vinculada con bandamusicamoratalla.com
+                                        </span>
+                                    </div>
+                                <?php endif; ?>
                                 <?php if (!empty($row['source_url'])): ?>
                                     <div style="margin-top: 4px;">
                                         <a href="<?php echo htmlspecialchars($row['source_url']); ?>" target="_blank" style="font-size: 0.72rem; font-weight: 600; color: #6d28d9; background: #f3e8ff; padding: 2px 7px; border-radius: 10px; text-decoration: none; display: inline-flex; align-items: center; gap: 4px;">
@@ -568,7 +629,8 @@ adminHeader("Noticias y Eventos");
                             </td>
                             <td style="padding: 1rem; text-align: right; white-space: nowrap;">
                                 <a href="?action=edit&id=<?php echo $row['id']; ?>" class="btn btn-sm btn-primary" style="padding: 0.4rem 0.8rem; font-size: 0.8rem;"><i class="fas fa-edit"></i> Modificar</a>
-                                <a href="?action=delete&id=<?php echo $row['id']; ?>" class="btn btn-sm" style="color: white; background: #e74c3c; padding: 0.4rem 0.8rem; font-size: 0.8rem;" onclick="return confirm('¿Seguro que deseas eliminar esta noticia/evento?')"><i class="fas fa-trash"></i> Borrar</a>
+                                <?php $delConfirmMsg = (!empty($row['sync_uuid']) && !empty($row['linked_site'])) ? '¿Seguro que deseas eliminar esta noticia? ATENCIÓN: Está vinculada con bandamusicamoratalla.com y también se eliminará allí.' : '¿Seguro que deseas eliminar esta noticia/evento?'; ?>
+                                <a href="?action=delete&id=<?php echo $row['id']; ?>" class="btn btn-sm" style="color: white; background: #e74c3c; padding: 0.4rem 0.8rem; font-size: 0.8rem;" onclick="return confirm('<?php echo $delConfirmMsg; ?>')"><i class="fas fa-trash"></i> Borrar</a>
                             </td>
                         <!-- cierra la td de acciones; la de orden ya está arriba -->
                         </tr>
@@ -772,6 +834,29 @@ adminHeader("Noticias y Eventos");
                         <label style="display:block; margin-bottom: 0.5rem; font-weight: 600; color: var(--primary);">Icono para el Menú (Aparecerá junto al título en el desplegable)</label>
                         <?php renderIconPickerField($news_data['icon'] ?? '📰', $allIconsOptions, 'icon', 'newsIconInput', 'Selecciona un emoji/icono de la lista, escribe uno manual o sube un archivo .svg o .png.'); ?>
                     </div>
+
+                    <?php $isNewsLinked = !empty($news_data['sync_uuid']) && !empty($news_data['linked_site']); ?>
+                    <div style="margin-top: 1.2rem; padding: 1rem 1.2rem; border-radius: 8px; border: 2px solid <?php echo $isNewsLinked ? '#0284c7' : '#cbd5e1'; ?>; background: <?php echo $isNewsLinked ? '#f0f9ff' : '#f8fafc'; ?>;">
+                        <div style="display: flex; align-items: flex-start; gap: 10px;">
+                            <input type="checkbox" name="share_with_banda" id="share_with_banda" value="1" <?php echo $isNewsLinked ? 'checked disabled' : ''; ?> style="transform: scale(1.3); margin-top: 3px; cursor: pointer;">
+                            <?php if ($isNewsLinked): ?>
+                                <input type="hidden" name="share_with_banda" value="1">
+                            <?php endif; ?>
+                            <div>
+                                <label for="share_with_banda" style="font-weight: 700; color: <?php echo $isNewsLinked ? '#0369a1' : '#1e293b'; ?>; cursor: pointer; display: flex; align-items: center; gap: 6px;">
+                                    <i class="fas fa-link"></i>
+                                    <?php echo $isNewsLinked ? 'Noticia VINCULADA con bandamusicamoratalla.com' : 'Compartir también en bandamusicamoratalla.com'; ?>
+                                </label>
+                                <small style="display: block; color: #475569; margin-top: 4px; line-height: 1.35;">
+                                    <?php if ($isNewsLinked): ?>
+                                        Esta noticia está enlazada bidireccionalmente (ID remoto: #<?php echo (int)($news_data['linked_news_id'] ?? 0); ?>). Cualquier modificación o eliminación aquí se propagará automáticamente a <b>bandamusicamoratalla.com</b>.
+                                    <?php else: ?>
+                                        Si marcas esta casilla, al guardar se publicará también en <b>bandamusicamoratalla.com</b> y quedarán vinculadas bidireccionalmente.
+                                    <?php endif; ?>
+                                </small>
+                            </div>
+                        </div>
+                    </div>
                     </div>
                 </div>
             </div>
@@ -790,6 +875,14 @@ adminHeader("Noticias y Eventos");
                 
                 <div style="margin-bottom: 1.5rem;">
                     <label style="display:block; margin-bottom: 0.5rem; font-weight: 600; color: var(--primary);">Subir Imágenes, PDFs o Vídeos de Galería</label>
+                    <?php if ($isNewsLinked): ?>
+                        <div style="margin-bottom: 0.7rem; padding: 0.65rem 0.9rem; background: #e0f2fe; border: 1px solid #7dd3fc; border-radius: 6px; display: flex; align-items: center; gap: 8px;">
+                            <input type="checkbox" id="shareGalleryWithBanda" name="share_media_with_banda" value="1" checked style="transform: scale(1.2); cursor: pointer;">
+                            <label for="shareGalleryWithBanda" style="font-size: 0.88rem; font-weight: 600; color: #0369a1; cursor: pointer;">
+                                <i class="fas fa-share-alt"></i> Noticia vinculada: compartir también estos archivos (imágenes, PDF, vídeos) con bandamusicamoratalla.com
+                            </label>
+                        </div>
+                    <?php endif; ?>
                     <input type="file" id="ajaxGalleryUpload" name="gallery_images[]" multiple accept="image/*,application/pdf,video/*" style="width:100%; padding:0.6rem; border:1px solid var(--gray-300); border-radius:8px; font-size: 1rem; background: white;">
                     <small style="color: #666; display: block; margin-top: 0.4rem;">Puedes seleccionar múltiples archivos para la galería de esta noticia (las imágenes serán procesadas con marca de agua, los PDFs y vídeos se subirán tal cual).</small>
                     <div id="ajaxUploadProgress" style="display:none; margin-top:10px; color:var(--primary); font-size:0.95rem; font-weight:bold;"><i class="fas fa-spinner fa-spin"></i> Subiendo y procesando archivos, por favor espere...</div>
@@ -849,6 +942,8 @@ adminHeader("Noticias y Eventos");
         const formData = new FormData();
         formData.append('ajax_upload', '1');
         formData.append('news_id', newsId);
+        const shareChk = document.getElementById('shareGalleryWithBanda');
+        formData.append('share_with_linked', (shareChk && shareChk.checked) ? '1' : '0');
         
         for (let i = 0; i < files.length; i++) {
             formData.append('gallery_images[]', files[i]);
