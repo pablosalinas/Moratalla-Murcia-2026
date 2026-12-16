@@ -18,10 +18,13 @@ try {
     $cycleLimit = isset($settings['celebration_cycle_limit']) ? (int)$settings['celebration_cycle_limit'] : 0;
 
     $stmtCeleb = $pdo->query("SELECT * FROM celebrations WHERE is_active = 1");
+    $activeCelebrations = [];
     $now = new DateTime();
     while ($celeb = $stmtCeleb->fetch()) {
         $shouldShow = false;
         $recurrence = $celeb['recurrence'] ?? 'none';
+        $celebDaysBefore = (isset($celeb['days_before']) && $celeb['days_before'] !== null && $celeb['days_before'] !== '') ? (int)$celeb['days_before'] : $daysBefore;
+        $celebDaysAfter = (isset($celeb['days_after']) && $celeb['days_after'] !== null && $celeb['days_after'] !== '') ? (int)$celeb['days_after'] : $daysAfter;
         
         if (empty($recurrence) || $recurrence === 'none') {
             $start = $celeb['start_date'] ? new DateTime($celeb['start_date']) : null;
@@ -62,9 +65,9 @@ try {
             
             foreach ($occurrences as $occ) {
                 $windowStart = clone $occ;
-                $windowStart->modify("-{$daysBefore} days");
+                $windowStart->modify("-{$celebDaysBefore} days");
                 $windowEnd = clone $occ;
-                $windowEnd->modify("+{$daysAfter} days");
+                $windowEnd->modify("+{$celebDaysAfter} days");
                 $windowEnd->setTime(23, 59, 59);
                 
                 if ($now >= $windowStart && $now <= $windowEnd) {
@@ -81,8 +84,20 @@ try {
     
     if (!empty($activeCelebrations)) {
         echo "<div id='celebrations-container'>\n";
+        $itemDurations = [];
+        $itemEffectDurations = [];
+        $hasCustomDisplayFirst = false;
         foreach ($activeCelebrations as $index => $celeb) {
             $display = $index === 0 ? 'block' : 'none';
+            $hasCustomDisp = (isset($celeb['display_duration']) && $celeb['display_duration'] !== null && (int)$celeb['display_duration'] > 0);
+            if ($index === 0) {
+                $hasCustomDisplayFirst = $hasCustomDisp;
+            }
+            $itemDurations[] = $hasCustomDisp ? ((int)$celeb['display_duration'] * 1000) : $cycleTimeMs;
+            $itemEffectDurations[] = (isset($celeb['effect_duration']) && $celeb['effect_duration'] !== null && (int)$celeb['effect_duration'] > 0)
+                ? ((int)$celeb['effect_duration'] * 1000)
+                : 5000;
+
             echo "<div class='celebration-item' id='celebration-item-{$index}' style='display: {$display};'>\n";
             if (!empty($celeb['html_content'])) {
                 echo $celeb['html_content'] . "\n";
@@ -97,55 +112,76 @@ try {
         echo "<script>\n";
         echo "document.addEventListener('DOMContentLoaded', function() {\n";
         echo "    const items = document.querySelectorAll('.celebration-item');\n";
+        echo "    const itemDurations = " . json_encode($itemDurations) . ";\n";
+        echo "    const itemEffectDurations = " . json_encode($itemEffectDurations) . ";\n";
+        echo "    const hasCustomDisplayFirst = " . ($hasCustomDisplayFirst ? 'true' : 'false') . ";\n";
         echo "    let celebIndex = 0;\n";
+        echo "    let effectsEndTimer = null;\n";
         echo "    const celebFuncs = [];\n";
         
         foreach ($activeCelebrations as $index => $celeb) {
-            echo "    celebFuncs[{$index}] = function() {\n";
+            echo "    celebFuncs[{$index}] = function(effectDurationMs) {\n";
             echo "        document.dispatchEvent(new Event('celebrationChange'));\n";
             if (!empty($celeb['js_content'])) {
                 echo "        try {\n";
                 // We wrap in IIFE in case they have variable declarations to avoid collisions if eval'd
-                echo "            (function() {\n";
+                echo "            (function(effectDurationMs) {\n";
                 echo $celeb['js_content'] . "\n";
-                echo "            })();\n";
+                echo "            })(effectDurationMs);\n";
                 echo "        } catch(e) { console.error('Error running celebration JS', e); }\n";
             }
             echo "    };\n";
         }
         
-        echo "    const cycleTimeMs = {$cycleTimeMs};\n";
+        echo "    function activateCelebration(idx) {\n";
+        echo "        if (effectsEndTimer) { clearTimeout(effectsEndTimer); effectsEndTimer = null; }\n";
+        echo "        items.forEach((item, i) => { item.style.display = (i === idx) ? 'block' : 'none'; });\n";
+        echo "        const effMs = itemEffectDurations[idx] || 5000;\n";
+        echo "        celebFuncs[idx](effMs);\n";
+        echo "        effectsEndTimer = setTimeout(() => {\n";
+        echo "            document.dispatchEvent(new Event('celebrationEffectsEnd'));\n";
+        echo "        }, effMs);\n";
+        echo "    }\n";
+
         echo "    const cycleLimit = {$cycleLimit};\n";
         echo "    let cyclesCompleted = parseInt(sessionStorage.getItem('celebCyclesCompleted') || '0');\n";
         echo "    if (cycleLimit > 0 && cyclesCompleted >= cycleLimit) {\n";
         echo "        items.forEach(item => item.style.display = 'none');\n";
         echo "    } else {\n";
         echo "        if (items.length > 0) {\n";
-        echo "            celebFuncs[0]();\n";
+        echo "            activateCelebration(0);\n";
         echo "        }\n";
         echo "        if (items.length > 1) {\n";
-        echo "            const intervalId = setInterval(() => {\n";
-        echo "                items[celebIndex].style.display = 'none';\n";
-        echo "                celebIndex = (celebIndex + 1) % items.length;\n";
-        echo "                items[celebIndex].style.display = 'block';\n";
-        echo "                celebFuncs[celebIndex]();\n";
-        echo "                if (celebIndex === 0) {\n";
+        echo "            function scheduleNextCelebration() {\n";
+        echo "                const waitMs = itemDurations[celebIndex] || {$cycleTimeMs};\n";
+        echo "                setTimeout(() => {\n";
+        echo "                    celebIndex = (celebIndex + 1) % items.length;\n";
+        echo "                    if (celebIndex === 0) {\n";
+        echo "                        cyclesCompleted++;\n";
+        echo "                        sessionStorage.setItem('celebCyclesCompleted', cyclesCompleted);\n";
+        echo "                        if (cycleLimit > 0 && cyclesCompleted >= cycleLimit) {\n";
+        echo "                            if (effectsEndTimer) { clearTimeout(effectsEndTimer); }\n";
+        echo "                            document.dispatchEvent(new Event('celebrationChange'));\n";
+        echo "                            items.forEach(item => item.style.display = 'none');\n";
+        echo "                            return;\n";
+        echo "                        }\n";
+        echo "                    }\n";
+        echo "                    activateCelebration(celebIndex);\n";
+        echo "                    scheduleNextCelebration();\n";
+        echo "                }, waitMs);\n";
+        echo "            }\n";
+        echo "            scheduleNextCelebration();\n";
+        echo "        } else if (items.length === 1 && (cycleLimit > 0 || hasCustomDisplayFirst)) {\n";
+        echo "            const singleDuration = (itemDurations[0] || {$cycleTimeMs}) * (cycleLimit > 0 ? cycleLimit : 1);\n";
+        echo "            setTimeout(() => {\n";
+        echo "                if (cycleLimit > 0) {\n";
         echo "                    cyclesCompleted++;\n";
         echo "                    sessionStorage.setItem('celebCyclesCompleted', cyclesCompleted);\n";
-        echo "                    if (cycleLimit > 0 && cyclesCompleted >= cycleLimit) {\n";
-        echo "                        clearInterval(intervalId);\n";
-        echo "                        document.dispatchEvent(new Event('celebrationChange'));\n";
-        echo "                        items.forEach(item => item.style.display = 'none');\n";
-        echo "                    }\n";
         echo "                }\n";
-        echo "            }, cycleTimeMs);\n";
-        echo "        } else if (items.length === 1 && cycleLimit > 0) {\n";
-        echo "            setTimeout(() => {\n";
-        echo "                cyclesCompleted++;\n";
-        echo "                sessionStorage.setItem('celebCyclesCompleted', cyclesCompleted);\n";
+        echo "                if (effectsEndTimer) { clearTimeout(effectsEndTimer); }\n";
         echo "                document.dispatchEvent(new Event('celebrationChange'));\n";
         echo "                items[0].style.display = 'none';\n";
-        echo "            }, cycleTimeMs * cycleLimit);\n";
+        echo "            }, singleDuration);\n";
         echo "        }\n";
         echo "    }\n";
         echo "});\n";
