@@ -533,7 +533,7 @@ function launchConfetti() {
         if (Date.now() >= animationEnd) { return clearInterval(interval); }
         confetti({ particleCount: 80, spread: 160, origin: { y: 0.1 } });
     }, 1500);
-    function stopConfetti() { clearInterval(interval); }
+    function stopConfetti() { clearInterval(interval); if (typeof confetti.reset === 'function') confetti.reset(); }
     document.addEventListener('celebrationChange', stopConfetti, { once: true });
     document.addEventListener('celebrationEffectsEnd', stopConfetti, { once: true });
 }`,
@@ -555,7 +555,7 @@ function launchFireworks() {
         var particleCount = 50 * (timeLeft / duration);
         confetti(Object.assign({}, defaults, { particleCount, origin: { x: Math.random(), y: Math.random() - 0.2 } }));
     }, 250);
-    function stopFireworks() { clearInterval(interval); }
+    function stopFireworks() { clearInterval(interval); if (typeof confetti.reset === 'function') confetti.reset(); }
     document.addEventListener('celebrationChange', stopFireworks, { once: true });
     document.addEventListener('celebrationEffectsEnd', stopFireworks, { once: true });
 }`,
@@ -604,7 +604,7 @@ function launchSnow() {
     var animationEnd = Date.now() + duration;
     var skew = 1;
     var stopped = false;
-    function stopSnow() { stopped = true; }
+    function stopSnow() { stopped = true; if (typeof confetti.reset === 'function') confetti.reset(); }
     document.addEventListener('celebrationChange', stopSnow, { once: true });
     document.addEventListener('celebrationEffectsEnd', stopSnow, { once: true });
     function frame() {
@@ -620,6 +620,7 @@ function launchSnow() {
         'balloons': `var duration = (typeof effectDurationMs !== "undefined" && effectDurationMs > 0) ? effectDurationMs : 4100;
 var emojis = ['🎈','🎈','🎊','🎉'];
 var animSec = Math.max(2, duration / 1000);
+var balloonNodes = [];
 for(var i=0; i<15; i++) {
     let b = document.createElement('div');
     b.innerText = emojis[Math.floor(Math.random()*emojis.length)];
@@ -627,12 +628,17 @@ for(var i=0; i<15; i++) {
     b.style.fontSize = (Math.random()*2+2)+'rem'; b.style.zIndex = '99999'; b.style.pointerEvents = 'none';
     b.style.transition = 'bottom ' + animSec + 's linear, transform ' + animSec + 's ease-in-out';
     document.body.appendChild(b);
+    balloonNodes.push(b);
     setTimeout(() => { b.style.bottom = '120vh'; b.style.transform = 'rotate('+(Math.random()*360-180)+'deg)'; }, 100);
     setTimeout(() => b.remove(), duration + 100);
-}`,
+}
+function stopBalloons() { balloonNodes.forEach(n => n.remove()); }
+document.addEventListener('celebrationChange', stopBalloons, { once: true });
+document.addEventListener('celebrationEffectsEnd', stopBalloons, { once: true });`,
         'music_notes': `var duration = (typeof effectDurationMs !== "undefined" && effectDurationMs > 0) ? effectDurationMs : 5100;
 var emojis = ['🎵','🎶','🎸','🥁'];
 var animSec = Math.max(2, duration / 1000);
+var noteNodes = [];
 for(var i=0; i<15; i++) {
     let b = document.createElement('div');
     b.innerText = emojis[Math.floor(Math.random()*emojis.length)];
@@ -640,9 +646,13 @@ for(var i=0; i<15; i++) {
     b.style.fontSize = (Math.random()*2+1.5)+'rem'; b.style.zIndex = '99999'; b.style.pointerEvents = 'none';
     b.style.transition = 'top ' + animSec + 's linear, transform ' + animSec + 's ease-in-out';
     document.body.appendChild(b);
+    noteNodes.push(b);
     setTimeout(() => { b.style.top = '120vh'; b.style.transform = 'rotate('+(Math.random()*360-180)+'deg)'; }, 100);
     setTimeout(() => b.remove(), duration + 100);
-}`,
+}
+function stopMusicNotes() { noteNodes.forEach(n => n.remove()); }
+document.addEventListener('celebrationChange', stopMusicNotes, { once: true });
+document.addEventListener('celebrationEffectsEnd', stopMusicNotes, { once: true });`,
         'sorteo': `if (typeof confetti === "undefined") {
     var script = document.createElement("script");
     script.src = "https://cdn.jsdelivr.net/npm/canvas-confetti@1.6.0/dist/confetti.browser.min.js";
@@ -659,7 +669,7 @@ function launchSorteo() {
         if (Date.now() >= animationEnd) { return clearInterval(interval); }
         confetti({ particleCount: 100, spread: 360, origin: { y: 0.5 }, colors: ['#ffd700', '#d32f2f'] });
     }, 1500);
-    function stopSorteo() { clearInterval(interval); }
+    function stopSorteo() { clearInterval(interval); if (typeof confetti.reset === 'function') confetti.reset(); }
     document.addEventListener('celebrationChange', stopSorteo, { once: true });
     document.addEventListener('celebrationEffectsEnd', stopSorteo, { once: true });
 }`,

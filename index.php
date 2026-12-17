@@ -15,9 +15,12 @@ try {
     $daysBefore = isset($settings['celebration_days_before']) ? (int)$settings['celebration_days_before'] : 5;
     $daysAfter = isset($settings['celebration_days_after']) ? (int)$settings['celebration_days_after'] : 2;
     $cycleTimeMs = isset($settings['celebration_cycle_time']) ? (int)$settings['celebration_cycle_time'] * 1000 : 5000;
+    if ($cycleTimeMs <= 0) {
+        $cycleTimeMs = 5000;
+    }
     $cycleLimit = isset($settings['celebration_cycle_limit']) ? (int)$settings['celebration_cycle_limit'] : 0;
 
-    $stmtCeleb = $pdo->query("SELECT * FROM celebrations WHERE is_active = 1");
+    $stmtCeleb = $pdo->query("SELECT * FROM celebrations WHERE is_active = 1 ORDER BY id ASC");
     $activeCelebrations = [];
     $now = new DateTime();
     while ($celeb = $stmtCeleb->fetch()) {
@@ -27,8 +30,14 @@ try {
         $celebDaysAfter = (isset($celeb['days_after']) && $celeb['days_after'] !== null && $celeb['days_after'] !== '') ? (int)$celeb['days_after'] : $daysAfter;
         
         if (empty($recurrence) || $recurrence === 'none') {
-            $start = $celeb['start_date'] ? new DateTime($celeb['start_date']) : null;
-            $end = $celeb['end_date'] ? new DateTime($celeb['end_date']) : null;
+            $start = !empty($celeb['start_date']) ? new DateTime($celeb['start_date']) : null;
+            if ($start && strlen(trim($celeb['start_date'])) <= 10) {
+                $start->setTime(0, 0, 0);
+            }
+            $end = !empty($celeb['end_date']) ? new DateTime($celeb['end_date']) : null;
+            if ($end && strlen(trim($celeb['end_date'])) <= 10) {
+                $end->setTime(23, 59, 59);
+            }
             if ((!$start || $start <= $now) && (!$end || $end >= $now)) {
                 $shouldShow = true;
             }
@@ -117,29 +126,70 @@ try {
         echo "    const hasCustomDisplayFirst = " . ($hasCustomDisplayFirst ? 'true' : 'false') . ";\n";
         echo "    let celebIndex = 0;\n";
         echo "    let effectsEndTimer = null;\n";
+        echo "    let activeIntervals = [];\n";
+        echo "    let activeTimeouts = [];\n";
+        echo "    let activeRAFs = [];\n";
+        echo "    let activeEffectNodes = [];\n";
+        echo "    const origSetInterval = window.setInterval.bind(window);\n";
+        echo "    const origSetTimeout = window.setTimeout.bind(window);\n";
+        echo "    const origRAF = window.requestAnimationFrame.bind(window);\n";
+        echo "    const trackedSetInterval = function() { const id = origSetInterval.apply(window, arguments); activeIntervals.push(id); return id; };\n";
+        echo "    const trackedSetTimeout = function() { const id = origSetTimeout.apply(window, arguments); activeTimeouts.push(id); return id; };\n";
+        echo "    const trackedRAF = function() { const id = origRAF.apply(window, arguments); activeRAFs.push(id); return id; };\n";
+        echo "    const trackedBody = new Proxy(document.body, {\n";
+        echo "        get(target, prop) {\n";
+        echo "            if (prop === 'appendChild') {\n";
+        echo "                return function(node) { if (node) activeEffectNodes.push(node); return target.appendChild(node); };\n";
+        echo "            }\n";
+        echo "            const val = target[prop];\n";
+        echo "            return typeof val === 'function' ? val.bind(target) : val;\n";
+        echo "        }\n";
+        echo "    });\n";
+        echo "    const trackedDocument = new Proxy(document, {\n";
+        echo "        get(target, prop) {\n";
+        echo "            if (prop === 'body') return trackedBody;\n";
+        echo "            const val = target[prop];\n";
+        echo "            return typeof val === 'function' ? val.bind(target) : val;\n";
+        echo "        }\n";
+        echo "    });\n";
+        echo "    function stopAllCelebrationEffects() {\n";
+        echo "        if (effectsEndTimer) { clearTimeout(effectsEndTimer); effectsEndTimer = null; }\n";
+        echo "        document.dispatchEvent(new Event('celebrationChange'));\n";
+        echo "        document.dispatchEvent(new Event('celebrationEffectsEnd'));\n";
+        echo "        activeIntervals.forEach(id => clearInterval(id));\n";
+        echo "        activeIntervals = [];\n";
+        echo "        activeTimeouts.forEach(id => clearTimeout(id));\n";
+        echo "        activeTimeouts = [];\n";
+        echo "        activeRAFs.forEach(id => cancelAnimationFrame(id));\n";
+        echo "        activeRAFs = [];\n";
+        echo "        activeEffectNodes.forEach(node => { try { if (node && node.parentNode) node.parentNode.removeChild(node); } catch(e) {} });\n";
+        echo "        activeEffectNodes = [];\n";
+        echo "        if (typeof window.confetti === 'function' && typeof window.confetti.reset === 'function') {\n";
+        echo "            try { window.confetti.reset(); } catch(e) {}\n";
+        echo "        }\n";
+        echo "    }\n";
         echo "    const celebFuncs = [];\n";
         
         foreach ($activeCelebrations as $index => $celeb) {
             echo "    celebFuncs[{$index}] = function(effectDurationMs) {\n";
-            echo "        document.dispatchEvent(new Event('celebrationChange'));\n";
             if (!empty($celeb['js_content'])) {
                 echo "        try {\n";
-                // We wrap in IIFE in case they have variable declarations to avoid collisions if eval'd
-                echo "            (function(effectDurationMs) {\n";
+                // We wrap in IIFE with tracked timers/DOM so all effects stop cleanly when hidden or rotated
+                echo "            (function(effectDurationMs, setInterval, setTimeout, requestAnimationFrame, document) {\n";
                 echo $celeb['js_content'] . "\n";
-                echo "            })(effectDurationMs);\n";
+                echo "            })(effectDurationMs, trackedSetInterval, trackedSetTimeout, trackedRAF, trackedDocument);\n";
                 echo "        } catch(e) { console.error('Error running celebration JS', e); }\n";
             }
             echo "    };\n";
         }
         
         echo "    function activateCelebration(idx) {\n";
-        echo "        if (effectsEndTimer) { clearTimeout(effectsEndTimer); effectsEndTimer = null; }\n";
+        echo "        stopAllCelebrationEffects();\n";
         echo "        items.forEach((item, i) => { item.style.display = (i === idx) ? 'block' : 'none'; });\n";
         echo "        const effMs = itemEffectDurations[idx] || 5000;\n";
         echo "        celebFuncs[idx](effMs);\n";
         echo "        effectsEndTimer = setTimeout(() => {\n";
-        echo "            document.dispatchEvent(new Event('celebrationEffectsEnd'));\n";
+        echo "            stopAllCelebrationEffects();\n";
         echo "        }, effMs);\n";
         echo "    }\n";
 
@@ -160,8 +210,7 @@ try {
         echo "                        cyclesCompleted++;\n";
         echo "                        sessionStorage.setItem('celebCyclesCompleted', cyclesCompleted);\n";
         echo "                        if (cycleLimit > 0 && cyclesCompleted >= cycleLimit) {\n";
-        echo "                            if (effectsEndTimer) { clearTimeout(effectsEndTimer); }\n";
-        echo "                            document.dispatchEvent(new Event('celebrationChange'));\n";
+        echo "                            stopAllCelebrationEffects();\n";
         echo "                            items.forEach(item => item.style.display = 'none');\n";
         echo "                            return;\n";
         echo "                        }\n";
@@ -178,8 +227,7 @@ try {
         echo "                    cyclesCompleted++;\n";
         echo "                    sessionStorage.setItem('celebCyclesCompleted', cyclesCompleted);\n";
         echo "                }\n";
-        echo "                if (effectsEndTimer) { clearTimeout(effectsEndTimer); }\n";
-        echo "                document.dispatchEvent(new Event('celebrationChange'));\n";
+        echo "                stopAllCelebrationEffects();\n";
         echo "                items[0].style.display = 'none';\n";
         echo "            }, singleDuration);\n";
         echo "        }\n";
