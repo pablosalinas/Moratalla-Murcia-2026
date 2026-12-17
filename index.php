@@ -200,8 +200,6 @@ try {
         echo "    } else {\n";
         echo "        if (items.length > 0) {\n";
         echo "            activateCelebration(0);\n";
-        echo "        }\n";
-        echo "        if (items.length > 1) {\n";
         echo "            function scheduleNextCelebration() {\n";
         echo "                const waitMs = itemDurations[celebIndex] || {$cycleTimeMs};\n";
         echo "                setTimeout(() => {\n";
@@ -220,16 +218,6 @@ try {
         echo "                }, waitMs);\n";
         echo "            }\n";
         echo "            scheduleNextCelebration();\n";
-        echo "        } else if (items.length === 1 && (cycleLimit > 0 || hasCustomDisplayFirst)) {\n";
-        echo "            const singleDuration = (itemDurations[0] || {$cycleTimeMs}) * (cycleLimit > 0 ? cycleLimit : 1);\n";
-        echo "            setTimeout(() => {\n";
-        echo "                if (cycleLimit > 0) {\n";
-        echo "                    cyclesCompleted++;\n";
-        echo "                    sessionStorage.setItem('celebCyclesCompleted', cyclesCompleted);\n";
-        echo "                }\n";
-        echo "                stopAllCelebrationEffects();\n";
-        echo "                items[0].style.display = 'none';\n";
-        echo "            }, singleDuration);\n";
         echo "        }\n";
         echo "    }\n";
         echo "});\n";
