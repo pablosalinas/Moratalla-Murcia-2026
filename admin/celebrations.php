@@ -70,7 +70,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             if ($id && $name) {
                 $stmt = $pdo->prepare("UPDATE celebrations SET name = ?, start_date = ?, end_date = ?, html_content = ?, css_content = ?, js_content = ?, recurrence = ?, event_date = ?, easter_offset = ?, days_before = ?, days_after = ?, display_duration = ?, effect_duration = ? WHERE id = ?");
                 if ($stmt->execute([$name, $start_date, $end_date, $html, $css, $js, $recurrence, $event_date, $easter_offset, $days_before, $days_after, $display_duration, $effect_duration, $id])) {
-                    $message = '<div class="alert alert-success">Celebración actualizada correctamente.</div>';
+                    header('Location: celebrations.php?updated=1');
+                    exit;
                 }
             }
         } elseif ($_POST['action'] === 'delete') {
@@ -92,6 +93,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
     }
+}
+
+if (isset($_GET['updated']) && $_GET['updated'] === '1') {
+    $message = '<div class="alert alert-success">Celebración actualizada correctamente.</div>';
 }
 
 adminHeader("Acontecimientos y Celebraciones");
