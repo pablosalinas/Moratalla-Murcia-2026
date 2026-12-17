@@ -2722,3 +2722,31 @@ img {
         grid-template-columns: 1fr;
     }
 }
+
+/* Acontecimientos / Celebraciones en flujo normal sin solapar la cinta de citas ni el menú */
+#celebrations-container {
+    width: 100%;
+    position: relative;
+    z-index: 5;
+}
+
+#celebrations-container #general-banner-container {
+    position: relative !important;
+    top: auto !important;
+    left: auto !important;
+    width: 100% !important;
+    z-index: 1 !important;
+    pointer-events: auto !important;
+    display: flex !important;
+    justify-content: center !important;
+    padding: 12px 15px 4px !important;
+    box-sizing: border-box !important;
+    animation: none !important;
+    transform: none !important;
+}
+
+#celebrations-container .general-flag-banner {
+    border-radius: 12px !important;
+    text-align: center;
+    max-width: 100%;
+}
