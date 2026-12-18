@@ -229,6 +229,8 @@ try {
 ?>
 <!-- FIN CELEBRACIONES -->
 
+<?php require_once 'inc/weather_widget.php'; ?>
+
 <?php
 $seoCfgHome = !empty($seo90Active) && function_exists('getSeoConfig') ? getSeoConfig($pdo) : [];
 if (!empty($seo90Active) && ($seoCfgHome['seo_show_home_top'] ?? '1') === '1'):
