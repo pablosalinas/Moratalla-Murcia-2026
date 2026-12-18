@@ -11,6 +11,7 @@
         <button type="button" id="mwOpenTrigger" class="mw-trigger-pill" onclick="openMoratallaWeatherModal()" aria-label="Consultar el tiempo, lluvia, polen, contaminación y fase lunar en Moratalla">
             <span class="mw-trigger-left">
                 <span class="mw-trigger-icon" id="mwTriggerIcon"><i class="fas fa-cloud-sun"></i></span>
+                <span class="mw-trigger-kicker">Meteorología</span>
                 <span class="mw-trigger-loc">Moratalla</span>
                 <span class="mw-trigger-sep">·</span>
                 <span class="mw-trigger-temp" id="mwTriggerTemp">--°C</span>
@@ -245,6 +246,17 @@
     font-size: 1.05rem;
     display: inline-flex;
     align-items: center;
+}
+.mw-trigger-kicker {
+    font-size: 0.72rem;
+    font-weight: 800;
+    text-transform: uppercase;
+    letter-spacing: 0.4px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: rgba(45, 106, 79, 0.12);
+    color: var(--primary, #1b4332);
+    white-space: nowrap;
 }
 .mw-trigger-loc {
     font-weight: 700;
